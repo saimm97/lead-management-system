@@ -58,10 +58,16 @@ services:
     command: celery -A app.tasks.celery_app worker --beat --loglevel=info
 
   frontend:
-    build: ./frontend
+    # Dev server: use the "deps" stage (full node_modules incl. dev deps).
+    # The final Dockerfile stage is a production standalone server with no
+    # dev tooling, so `yarn dev` cannot run there.
+    build:
+      context: ./frontend
+      target: deps
     ports:
       - "3000:3000"
     environment:
+      NODE_ENV: development
       NEXT_PUBLIC_API_URL: http://localhost:8000
     depends_on:
       - backend

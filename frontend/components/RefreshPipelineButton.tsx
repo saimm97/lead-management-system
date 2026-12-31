@@ -12,7 +12,16 @@ type Run = {
   started_at: string;
   finished_at: string | null;
   triggered_by: string | null;
-  stats: { inserted?: number; feed_inserted?: number; closed?: number; failed_boards?: number } | null;
+  stats: {
+    inserted?: number;
+    feed_inserted?: number;
+    closed?: number;
+    closed_old?: number;
+    closed_ineligible?: number;
+    links_dead?: number;
+    failed_boards?: number;
+    boards?: number;
+  } | null;
   error: string | null;
 };
 
@@ -36,9 +45,11 @@ function summary(run: Run): string {
     minute: "2-digit",
   });
   if (run.status === "failed") return `Last refresh failed (${when})${run.error ? `: ${run.error}` : ""}`;
-  const added = (run.stats?.inserted ?? 0) + (run.stats?.feed_inserted ?? 0);
-  const closed = run.stats?.closed ?? 0;
-  return `Last refreshed ${when}: ${added} new, ${closed} closed`;
+  const stats = run.stats ?? {};
+  const added = (stats.inserted ?? 0) + (stats.feed_inserted ?? 0);
+  const closed = (stats.closed ?? 0) + (stats.closed_old ?? 0) + (stats.closed_ineligible ?? 0) + (stats.links_dead ?? 0);
+  const failing = stats.failed_boards ? `, ${stats.failed_boards} source${stats.failed_boards === 1 ? "" : "s"} failed` : "";
+  return `Last refreshed ${when}: ${added} new, ${closed} closed${failing}`;
 }
 
 export function RefreshPipelineButton({ onFinished }: { onFinished: () => void }) {

@@ -6,6 +6,7 @@ import { Sidebar } from "@/components/Sidebar";
 import { TopBar } from "@/components/TopBar";
 import { Button, Spinner } from "@/components/ui";
 import { api, clearTokens, getToken } from "@/lib/api";
+import { prefersDark } from "@/components/ThemeToggle";
 import { User } from "@/lib/types";
 
 function readStoredUser(): User | null {
@@ -22,6 +23,13 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authError, setAuthError] = useState(false);
   const router = useRouter();
+
+  // Dark mode applies to the signed-in app only. Entering from the login page (a client-side
+  // navigation) applies the saved theme; leaving the app (sign-out) returns public pages to light.
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", prefersDark());
+    return () => document.documentElement.classList.remove("dark");
+  }, []);
 
   useEffect(() => {
     const token = getToken();
@@ -60,7 +68,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   if (authError) {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-6 text-center">
+      <div className="app-content flex h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-6 text-center">
         <p className="text-sm text-slate-600">Could not connect to the LeadPro API.</p>
         <p className="text-xs text-slate-400">Make sure the backend is running on port 8000.</p>
         <Button
@@ -77,7 +85,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   if (!user) {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-slate-50">
+      <div className="app-content flex h-screen flex-col items-center justify-center gap-3 bg-slate-50">
         <Spinner />
         <p className="text-sm text-slate-500">Loading LeadPro...</p>
       </div>
@@ -87,7 +95,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50">
       <Sidebar user={user} />
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <div className="app-content flex min-w-0 flex-1 flex-col overflow-hidden">
         <TopBar user={user} />
         <main className="flex-1 overflow-y-auto">
           <div className="page-container">{children}</div>

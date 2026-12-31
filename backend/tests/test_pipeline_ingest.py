@@ -35,7 +35,7 @@ def job(n, title="Backend Engineer", location="Remote - United States", age=3, *
         url=f"https://boards.greenhouse.io/acme/jobs/{n}",
         location=location,
         posted_at=TODAY - timedelta(days=age),
-        description="Python and Django services",
+        description="Build Python and Django services for our customers. " * 6,
         **kw,
     )
 
@@ -73,9 +73,9 @@ async def test_inserts_only_eligible_fresh_technical_jobs(db):
                 job(1),
                 job(2, location="Remote - India"),
                 job(3, title="Sales Engineer"),
-                job(4, age=61),
+                job(4, age=31),
                 job(5, location="Remote - United States", workplace_type="hybrid"),
-                job(6, age=60),
+                job(6, age=30),
             ]
         ),
     )

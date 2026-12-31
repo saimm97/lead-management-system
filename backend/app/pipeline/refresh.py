@@ -1,4 +1,4 @@
-"""Pipeline runs: the lock, cooldown and execution behind the Refresh button and the daily schedule.
+"""Pipeline runs: the lock, cooldown and execution behind the Refresh button and the hourly schedule.
 
 Rules:
   * One run at a time. A run stuck in "running" for longer than the stale limit is marked failed.
@@ -97,9 +97,15 @@ async def start_run(
 
 
 async def execute_run(run_id: int, session_factory: async_sessionmaker, embed=None, adapters=None) -> int:
-    """Run the full ingest for an existing run row. Returns the number of jobs inserted."""
+    """Run one full pipeline pass for an existing run row. Returns the number of jobs inserted.
+
+    Steps: make sure the default sources exist, fetch every board that is due, close stale or
+    ineligible jobs, then check a batch of posting links for jobs whose source cannot report closures.
+    """
     from app.pipeline.ingest import ingest_boards
-    from app.services.ai_pipeline import embed_texts, ingest_feed
+    from app.pipeline.maintenance import MaintenanceStats, check_links, revalidate_open_jobs
+    from app.pipeline.seed_boards import ensure_default_boards
+    from app.services.ai_pipeline import embed_texts
 
     embed = embed or embed_texts
     async with session_factory() as db:
@@ -107,11 +113,37 @@ async def execute_run(run_id: int, session_factory: async_sessionmaker, embed=No
         if run is None:
             return 0
         try:
-            feed_inserted = await ingest_feed(db, embed=embed, boards=False)
-            stats = await ingest_boards(db, embed=embed, adapters=adapters)
-            run.stats = {"feed_inserted": feed_inserted, **asdict(stats)}
+            added = 0
+            if settings.pipeline_seed_defaults:
+                added = await ensure_default_boards(db)
+                await db.commit()
+            stats = await ingest_boards(db, embed=embed, adapters=adapters, force=False, manual=run.trigger == MANUAL)
+            discovery = None
+            if settings.pipeline_seed_defaults and settings.pipeline_discovery_batch > 0:
+                from app.pipeline.discovery import run_discovery
+
+                try:
+                    discovery = await run_discovery(db)
+                except Exception:  # discovery never blocks the run
+                    logger.exception("Startup discovery failed")
+                    await db.rollback()
+            upkeep = await revalidate_open_jobs(db, stats=MaintenanceStats())
+            if settings.pipeline_link_check_batch > 0:
+                upkeep = await check_links(db, stats=upkeep)
+            from sqlalchemy import func as sa_func
+
+            from app.models.ai_pipeline import PipelineCompany
+
+            run = await db.get(PipelineRun, run_id)
+            new_companies = await db.scalar(
+                select(sa_func.count()).select_from(PipelineCompany).where(
+                    PipelineCompany.first_seen_at >= run.started_at, PipelineCompany.discovered_via != "yc"
+                )
+            ) or 0
+            stats.new_companies = new_companies
+            run.stats = {"boards_added": added, **asdict(stats), **asdict(upkeep), **(asdict(discovery) if discovery else {})}
             run.status = SUCCESS
-            total = feed_inserted + stats.inserted
+            total = stats.inserted
         except Exception as exc:  # never leave a run stuck in "running"
             logger.exception("Pipeline run %s failed", run_id)
             await db.rollback()

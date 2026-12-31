@@ -356,7 +356,8 @@ async def test_ingest_inserts_once_embeds_only_new_rows_and_keeps_store_on_bad_f
 
     payload = (
         b'[{"company":"Old","url":"https://jobs.test/old","title":"Old role"},'
-        b'{"company":"New","url":"https://jobs.test/new","title":"Django engineer","posted_at":"2026-10-01"}]'
+        b'{"company":"New","url":"https://jobs.test/new","title":"Django engineer","posted_at":"2026-10-01",'
+        b'"candidate_required_location":"Remote, USA"}]'
     )
 
     async def fetch(_url: str) -> bytes:
@@ -364,7 +365,7 @@ async def test_ingest_inserts_once_embeds_only_new_rows_and_keeps_store_on_bad_f
 
     inserted = await ingest_feed(db, url="http://feed.test/jobs", fetch=fetch, embed=embed, today=TODAY)
     assert inserted == 1
-    assert embedded == [["Django engineer\n\n"]]
+    assert embedded == [["Django engineer\n\nRemote, USA"]]
     rows = (await db.execute(select(AiPipelineJob).order_by(AiPipelineJob.id))).scalars().all()
     assert [row.url for row in rows] == ["https://jobs.test/old", "https://jobs.test/new"]
     created = rows[1]
@@ -386,7 +387,7 @@ async def test_ingest_inserts_once_embeds_only_new_rows_and_keeps_store_on_bad_f
         return payload
 
     assert await ingest_feed(db, url="http://feed.test/jobs", fetch=again, embed=embed, today=TODAY) == 0
-    assert embedded == [["Django engineer\n\n"]]
+    assert embedded == [["Django engineer\n\nRemote, USA"]]
 
 
 async def test_list_jobs_applies_sql_filters_and_sorts_newest_without_a_phrase(db):
@@ -428,14 +429,14 @@ async def test_list_jobs_applies_sql_filters_and_sorts_newest_without_a_phrase(d
         ]
     )
     await db.commit()
-    rows, total = await list_jobs(
+    listing = await list_jobs(
         db,
-        ListFilters(source="LinkedIn", tech="Django", posted_within_days=7, page=1, page_size=20),
+        ListFilters(source="LinkedIn", tech="Django", posted_within_days=7, page=1, page_size=20, sort="newest"),
         today=TODAY,
     )
-    assert total == 2
-    assert [job.title for job, score in rows] == ["Django lead", "Django engineer"]
-    assert all(score is None for _, score in rows)
+    assert listing.total == 2
+    assert [job.title for job, score, _ in listing.rows] == ["Django lead", "Django engineer"]
+    assert all(score is None for _, score, _ in listing.rows)
 
 
 async def test_accept_creates_one_lead_and_a_second_call_reuses_it(db):
@@ -529,8 +530,8 @@ async def test_country_filter_keeps_worldwide_separate_from_a_named_country(db):
                 title="Backend Engineer",
                 source="remotive.com",
                 url="https://jobs.test/world",
-                posted_at=TODAY,
-                expires_at=TODAY + timedelta(days=10),
+                posted_at=date.today(),
+                expires_at=date.today() + timedelta(days=10),
                 technologies=["Python"],
                 location="Worldwide",
                 countries=["Worldwide"],
@@ -542,8 +543,8 @@ async def test_country_filter_keeps_worldwide_separate_from_a_named_country(db):
                 title="Backend Engineer",
                 source="Greenhouse",
                 url="https://jobs.test/seattle",
-                posted_at=TODAY,
-                expires_at=TODAY + timedelta(days=10),
+                posted_at=date.today(),
+                expires_at=date.today() + timedelta(days=10),
                 technologies=[],
                 location="Seattle",
                 countries=["United States"],

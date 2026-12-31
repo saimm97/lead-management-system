@@ -23,6 +23,9 @@ async def db(monkeypatch):
     monkeypatch.setattr(settings, "job_feed_url", "")
     monkeypatch.setattr(settings, "greenhouse_boards", "")
     monkeypatch.setattr(settings, "pipeline_refresh_backend", "background")
+    monkeypatch.setattr(settings, "pipeline_seed_defaults", False)
+    monkeypatch.setattr(settings, "pipeline_link_check_batch", 0)
+    monkeypatch.setattr(settings, "pipeline_discovery_batch", 0)
     engine = create_async_engine(
         "sqlite+aiosqlite:///:memory:", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
@@ -137,7 +140,7 @@ async def test_failed_ingest_marks_run_failed(db, monkeypatch):
     async def boom(*args, **kwargs):
         raise RuntimeError("upstream down")
 
-    monkeypatch.setattr("app.services.ai_pipeline.ingest_feed", boom)
+    monkeypatch.setattr("app.pipeline.ingest.ingest_boards", boom)
     run = await refresh.start_run(db, None, refresh.MANUAL)
     factory = async_sessionmaker(db.bind, expire_on_commit=False)
     assert await refresh.execute_run(run.id, factory) == 0

@@ -47,10 +47,26 @@ class AiPipelineJob(Base):
     ats: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
     external_id: Mapped[str | None] = mapped_column(String(100), nullable=True)
     board_id: Mapped[int | None] = mapped_column(ForeignKey("pipeline_boards.id"), nullable=True, index=True)
-    scope: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    scope: Mapped[str | None] = mapped_column(String(30), nullable=True, index=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     missed_fetches: Mapped[int] = mapped_column(Integer, default=0)
     closed_at: Mapped[date | None] = mapped_column(Date, nullable=True)
+    close_reason: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    # Full posting text, used for the tech-stack breakdown on the job page.
+    description: Mapped[str | None] = mapped_column(Text, nullable=True)
+    salary: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    # Link check: when the posting URL was last opened, and the HTTP status it returned.
+    link_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    link_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Lead quality (see app.pipeline.quality).
+    role_family: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    role_level: Mapped[str | None] = mapped_column(String(20), nullable=True, index=True)
+    quality: Mapped[int | None] = mapped_column(Integer, nullable=True, index=True)
+    quality_notes: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Normalised company name ("Acme, Inc." -> "acme"), used to group jobs by company.
+    company_key: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    applicants: Mapped[int | None] = mapped_column(Integer, nullable=True)  # LinkedIn applicant count
+    publisher: Mapped[str | None] = mapped_column(String(100), nullable=True)  # e.g. "LinkedIn" for JSearch results
 
 
 class PipelineBoard(Base):
@@ -84,3 +100,39 @@ class PipelineRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     stats: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+class PipelineCompany(Base):
+    """A hiring company. Filled from job postings and from startup directories (Y Combinator, Hacker News)."""
+
+    __tablename__ = "pipeline_companies"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    key: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    name: Mapped[str] = mapped_column(String(255))
+    website: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    team_size: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    is_startup: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    yc_batch: Mapped[str | None] = mapped_column(String(50), nullable=True)
+    yc_slug: Mapped[str | None] = mapped_column(String(150), nullable=True)
+    regions: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    discovered_via: Mapped[str | None] = mapped_column(String(30), nullable=True)  # jobs | yc | hn | link
+    first_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Board discovery for directory startups: when we last looked for their job board, and what we found.
+    probed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    board_found: Mapped[str | None] = mapped_column(String(200), nullable=True)
+
+
+class SourceUsage(Base):
+    """Request budget for paid or rate-limited sources (e.g. JSearch: 200 requests a month)."""
+
+    __tablename__ = "pipeline_source_usage"
+    __table_args__ = (UniqueConstraint("source", "month", name="uq_source_usage_month"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    source: Mapped[str] = mapped_column(String(30), index=True)
+    month: Mapped[str] = mapped_column(String(7))  # YYYY-MM
+    requests: Mapped[int] = mapped_column(Integer, default=0)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    next_query: Mapped[int] = mapped_column(Integer, default=0)
+    last_result: Mapped[dict | None] = mapped_column(JSON, nullable=True)

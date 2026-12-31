@@ -55,3 +55,112 @@
     @apply mb-1.5 block text-sm font-medium text-slate-700;
   }
 }
+
+/* ---------------------------------------------------------------------------------------------
+   Form controls: one height for inputs, selects and select-like buttons; a real dropdown arrow.
+   --------------------------------------------------------------------------------------------- */
+.select-field {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%2394a3b8'%3E%3Cpath fill-rule='evenodd' d='M5.23 7.21a.75.75 0 011.06.02L10 11.06l3.71-3.83a.75.75 0 111.08 1.04l-4.25 4.39a.75.75 0 01-1.08 0L5.21 8.27a.75.75 0 01.02-1.06z' clip-rule='evenodd'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.65rem center;
+  background-size: 1.1rem 1.1rem;
+  padding-right: 2.25rem !important;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* Clickable table rows open the record's detail page. */
+.row-link {
+  cursor: pointer;
+}
+.row-link:focus-visible {
+  outline: 2px solid #6366f1;
+  outline-offset: -2px;
+}
+
+/* ---------------------------------------------------------------------------------------------
+   Dark mode. The app pages use Tailwind's slate palette, so instead of adding dark: variants to
+   every page, the content area (.app-content) maps the light palette to dark equivalents here.
+   The sidebar is already dark and is left alone.
+   --------------------------------------------------------------------------------------------- */
+html.dark {
+  color-scheme: dark;
+  --background: #0b1220;
+  --foreground: #e2e8f0;
+  --card: #0f172a;
+  --border: #1e293b;
+}
+.dark .app-content { background-color: #0b1220; color: #e2e8f0; }
+.dark .app-content .bg-white,
+.dark .app-content .bg-white\/80 { background-color: #111827; }
+.dark .app-content .bg-white\/80 { background-color: rgb(15 23 42 / 0.85); }
+.dark .app-content .bg-slate-50,
+.dark .app-content .bg-slate-50\/80,
+.dark .app-content .bg-slate-50\/60,
+.dark .app-content .bg-slate-50\/50 { background-color: #0f172a; }
+.dark .app-content .bg-slate-100 { background-color: #1e293b; }
+.dark .app-content .bg-slate-200 { background-color: #334155; }
+.dark .app-content .text-slate-900 { color: #f1f5f9; }
+.dark .app-content .text-slate-800 { color: #e2e8f0; }
+.dark .app-content .text-slate-700 { color: #cbd5e1; }
+.dark .app-content .text-slate-600 { color: #a5b4c8; }
+.dark .app-content .text-slate-500 { color: #94a3b8; }
+.dark .app-content .text-slate-400 { color: #7c8aa0; }
+.dark .app-content .text-slate-300 { color: #64748b; }
+.dark .app-content .border-slate-100,
+.dark .app-content .border-slate-200,
+.dark .app-content .border-slate-200\/80 { border-color: #1e293b; }
+.dark .app-content .border-slate-300 { border-color: #334155; }
+.dark .app-content *, .dark .app-content ::before, .dark .app-content ::after { border-color: #1e293b; }
+.dark .app-content .ring-slate-200 { --tw-ring-color: #334155; }
+.dark .app-content .shadow-card { box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.4); }
+.dark .app-content .hover\:bg-slate-50:hover,
+.dark .app-content .hover\:bg-slate-50\/80:hover,
+.dark .app-content .hover\:bg-slate-100:hover,
+.dark .app-content .hover\:bg-slate-100\/80:hover { background-color: #1e293b; }
+.dark .app-content .hover\:text-slate-900:hover,
+.dark .app-content .hover\:text-slate-800:hover,
+.dark .app-content .hover\:text-slate-700:hover { color: #f8fafc; }
+.dark .app-content .focus\:bg-white:focus { background-color: #111827; }
+.dark .app-content .disabled\:bg-slate-50:disabled { background-color: #0f172a; }
+.dark .app-content input,
+.dark .app-content select,
+.dark .app-content textarea { color: #f1f5f9; }
+.dark .app-content .placeholder\:text-slate-400::placeholder { color: #64748b; }
+.dark .app-content .data-table td { color: #cbd5e1; }
+.dark .app-content .data-table tbody tr:hover { background-color: rgb(30 41 59 / 0.6); }
+.dark .app-content .data-table th { color: #94a3b8; }
+/* Tinted badges and callouts */
+.dark .app-content .bg-emerald-50 { background-color: rgb(16 185 129 / 0.14); }
+.dark .app-content .bg-blue-50 { background-color: rgb(59 130 246 / 0.15); }
+.dark .app-content .bg-red-50 { background-color: rgb(239 68 68 / 0.15); }
+.dark .app-content .bg-amber-50 { background-color: rgb(245 158 11 / 0.15); }
+.dark .app-content .bg-violet-50 { background-color: rgb(139 92 246 / 0.16); }
+.dark .app-content .bg-indigo-50,
+.dark .app-content .bg-brand-50 { background-color: rgb(99 102 241 / 0.16); }
+.dark .app-content .bg-brand-100 { background-color: rgb(99 102 241 / 0.25); }
+.dark .app-content .text-emerald-700 { color: #6ee7b7; }
+.dark .app-content .text-blue-700 { color: #93c5fd; }
+.dark .app-content .text-red-700, .dark .app-content .text-red-600 { color: #fca5a5; }
+.dark .app-content .text-amber-700, .dark .app-content .text-amber-800 { color: #fcd34d; }
+.dark .app-content .text-violet-700 { color: #c4b5fd; }
+.dark .app-content .text-indigo-700,
+.dark .app-content .text-brand-700,
+.dark .app-content .text-brand-600 { color: #a5b4fc; }
+.dark .app-content .ring-emerald-200 { --tw-ring-color: rgb(16 185 129 / 0.35); }
+.dark .app-content .ring-blue-200 { --tw-ring-color: rgb(59 130 246 / 0.35); }
+.dark .app-content .ring-red-200 { --tw-ring-color: rgb(239 68 68 / 0.35); }
+.dark .app-content .ring-amber-200 { --tw-ring-color: rgb(245 158 11 / 0.35); }
+.dark .app-content .ring-violet-200 { --tw-ring-color: rgb(139 92 246 / 0.35); }
+.dark .app-content .ring-indigo-200 { --tw-ring-color: rgb(99 102 241 / 0.4); }
+.dark .app-content .border-brand-200 { border-color: rgb(99 102 241 / 0.4); }
+.dark .app-content .hover\:bg-brand-100:hover { background-color: rgb(99 102 241 / 0.3); }
+.dark .app-content .hover\:text-brand-700:hover,
+.dark .app-content .hover\:text-brand-800:hover { color: #c7d2fe; }
+/* Charts: grid lines and axis text */
+.dark .app-content .recharts-cartesian-grid line { stroke: #1e293b; }
+.dark .app-content .recharts-text { fill: #94a3b8; }
+.dark .app-content .recharts-default-tooltip { background-color: #111827 !important; border-color: #334155 !important; }

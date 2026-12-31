@@ -111,7 +111,7 @@ export default function ProfileDetailPage() {
 
       <div>
         <h3 className="mb-3 font-semibold text-slate-900">Linked Leads ({leads.length})</h3>
-        <SortableTable storageKey="profile-linked-leads" columns={leadColumns} data={leads} emptyMessage="No leads linked to this profile." />
+        <SortableTable storageKey="profile-linked-leads" rowHref={(l) => `/leads/${l.id}`} columns={leadColumns} data={leads} emptyMessage="No leads linked to this profile." />
       </div>
     </div>
   );
