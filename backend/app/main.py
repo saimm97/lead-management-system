@@ -41,6 +41,38 @@ async def lifespan(app: FastAPI):
         await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS last_seen_at TIMESTAMP"))
         await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS missed_fetches INTEGER DEFAULT 0"))
         await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS closed_at DATE"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS close_reason VARCHAR(100)"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS description TEXT"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS salary VARCHAR(200)"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS link_checked_at TIMESTAMP"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS link_status INTEGER"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS role_family VARCHAR(20)"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS role_level VARCHAR(20)"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS quality INTEGER"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS quality_notes JSON"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ALTER COLUMN scope TYPE VARCHAR(30)"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS company_key VARCHAR(255)"))
+        await conn.execute(text("CREATE INDEX IF NOT EXISTS ix_ai_pipeline_jobs_company_key ON ai_pipeline_jobs (company_key)"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS publisher VARCHAR(100)"))
+        await conn.execute(text("ALTER TABLE ai_pipeline_jobs ADD COLUMN IF NOT EXISTS applicants INTEGER"))
+    # Jobs stored before company grouping existed have no company_key; fill it so grouping,
+    # the per-company cap and the companies view work straight away instead of after the next refresh.
+    try:
+        from app.pipeline.companies import company_key
+
+        async with engine.begin() as conn:
+            rows = (await conn.execute(text("SELECT id, company FROM ai_pipeline_jobs WHERE company_key IS NULL"))).all()
+            for job_id, company in rows:
+                await conn.execute(text("UPDATE ai_pipeline_jobs SET company_key = :k WHERE id = :i"),
+                                   {"k": company_key(company or "") or "unknown", "i": job_id})
+            await conn.execute(text(
+                "UPDATE ai_pipeline_jobs SET location = 'Remote - United States', scope = 'us' "
+                "WHERE ats = 'jsearch' AND location IN ('Remote - Anywhere', 'Anywhere', 'Remote')"
+            ))
+            if rows:
+                print(f"[startup] filled company_key on {len(rows)} jobs")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[startup] company_key backfill skipped (non-fatal): {exc}")
     # Seeding is best-effort demo data — never let it crash startup.
     try:
         await seed_database()

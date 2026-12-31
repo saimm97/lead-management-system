@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from celery import Celery
 from celery.schedules import crontab
 
@@ -19,9 +21,16 @@ celery_app.conf.update(
             "task": "app.tasks.reports.generate_monthly_reports",
             "schedule": crontab(hour=8, minute=0, day_of_month=1),
         },
+        # Fetch new jobs, close stale ones and check links. Every hour by default
+        # (PIPELINE_SCHEDULE_MINUTES); each source also has its own minimum interval.
         "ai-pipeline-ingest": {
             "task": "app.services.ai_pipeline.ingest_daily",
-            "schedule": crontab(hour=6, minute=0),
+            "schedule": timedelta(minutes=max(15, settings.pipeline_schedule_minutes)),
+        },
+        # LinkedIn / Indeed / Glassdoor through Bright Data, inside the monthly free credits.
+        "ai-pipeline-brightdata": {
+            "task": "app.pipeline.brightdata_run",
+            "schedule": timedelta(hours=max(1, settings.brightdata_run_hours)),
         },
     },
 )
@@ -44,6 +53,25 @@ def refresh_pipeline_run(run_id: int):
     async def go() -> int:
         try:
             return await execute_run(run_id, AsyncSessionLocal)
+        finally:
+            await engine.dispose()
+
+    return asyncio.run(go())
+
+
+@celery_app.task(name="app.pipeline.brightdata_run")
+def brightdata_run(force: bool = False):
+    import asyncio
+
+    from app.core.database import AsyncSessionLocal, engine
+    from app.pipeline import brightdata_quota
+
+    async def go():
+        try:
+            async with AsyncSessionLocal() as db:
+                return await brightdata_quota.run(db, force=force)
+        except brightdata_quota.QuotaBlocked as blocked:
+            return {"skipped": blocked.reason}
         finally:
             await engine.dispose()
 

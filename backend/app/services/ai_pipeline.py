@@ -14,12 +14,12 @@ import math
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from urllib.parse import urlsplit
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy import String, cast, func, literal, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -29,6 +29,7 @@ from app.models.ai_pipeline import STATUS_ACCEPTED, STATUS_DISMISSED, STATUS_NEW
 from app.models.lead import Lead
 from app.models.profile import MonthlyTarget, Profile
 from app.models.user import User
+from app.pipeline.skills import TechShare, analyse as analyse_skills
 from app.services.audit import log_audit
 from app.services.tenant import get_default_cluster_head_id
 
@@ -61,6 +62,13 @@ class ListFilters:
     posted_within_days: int | None = None
     include_expired: bool = False
     q: str | None = None
+    scope: str | None = None  # comma-separated: us, us_canada, americas, worldwide, remote_unspecified, europe_us
+    role_family: str | None = None  # comma-separated families, see app.pipeline.quality
+    role_level: str | None = None  # comma-separated levels
+    min_quality: int | None = None
+    sort: str = "quality"  # quality | newest
+    company: str | None = None  # company_key
+    per_company: int = 0  # 0 = no limit; otherwise at most this many jobs per company (their best ones)
     page: int = 1
     page_size: int = 20
 
@@ -73,19 +81,16 @@ class AcceptResult:
 
 
 @dataclass(frozen=True)
-class TechShare:
-    name: str
-    mentions: int
-    percent: float
-
-
-@dataclass(frozen=True)
 class EngineerSuggestion:
     id: int
     name: str
     devsinc_id: str | None
     match_percent: float
     technologies: list[str]
+    missing: list[str] = field(default_factory=list)  # required skills the engineer does not show
+    matched_required: int = 0
+    required_total: int = 0
+    active_leads: int = 0
 
 
 @dataclass
@@ -155,9 +160,19 @@ _ENGINEERING = re.compile(
 )
 
 
+# Engineering titles outside software (hardware, facilities, trades) and AI-training gig work.
+_NON_SOFTWARE = re.compile(
+    r"\b(mechanical|civil|structural|chemical|electrical engineer|manufacturing|process engineer|hvac|construction|"
+    r"field service|facilities|data cent(er|re)|plumbing|biomedical|clinical|nurse|pharmac|"
+    r"ai trainer|ai tutor|data annotat|annotator|ai research project|rater|evaluator|content writer|"
+    r"freelance .{0,20}(expert|tutor)|expert - )\b",
+    re.IGNORECASE,
+)
+
+
 def is_technical_job(title: str) -> bool:
-    """Keep engineering roles. Drop everything else, including sales engineers."""
-    if _NON_ENGINEERING.search(title):
+    """Keep software engineering roles. Drop everything else, including sales engineers and hardware roles."""
+    if _NON_ENGINEERING.search(title) or _NON_SOFTWARE.search(title):
         return False
     return _ENGINEERING.search(title) is not None
 
@@ -482,14 +497,31 @@ def apply_filters(stmt, filters: ListFilters, today: date):
     if filters.source:
         stmt = stmt.where(func.lower(AiPipelineJob.source) == filters.source.strip().lower())
     if filters.tech and filters.tech.strip():
-        needle = _like_needle(filters.tech)
+        # Exact technology name in the extracted stack ("Java" must not match "JavaScript"),
+        # or the word in the job title.
+        exact = _like_needle(f'"{filters.tech.strip()}"')
+        title = func.lower(AiPipelineJob.title)
+        for mark in ("(", ")", ",", "/", "-", "|"):
+            title = func.replace(title, mark, " ")
+        padded = literal(" ").concat(title).concat(" ")
         stmt = stmt.where(
             or_(
-                func.lower(AiPipelineJob.title).like(needle, escape="\\"),
-                func.lower(AiPipelineJob.excerpt).like(needle, escape="\\"),
-                func.lower(cast(AiPipelineJob.technologies, String)).like(needle, escape="\\"),
+                func.lower(cast(AiPipelineJob.technologies, String)).like(exact, escape="\\"),
+                padded.like(_like_needle(f" {filters.tech.strip()} "), escape="\\"),
             )
         )
+    if filters.scope and filters.scope.strip():
+        scopes = [item.strip() for item in filters.scope.split(",") if item.strip()]
+        if scopes:
+            stmt = stmt.where(AiPipelineJob.scope.in_(scopes))
+    for column, value in ((AiPipelineJob.role_family, filters.role_family), (AiPipelineJob.role_level, filters.role_level)):
+        wanted = [item.strip() for item in (value or "").split(",") if item.strip()]
+        if wanted:
+            stmt = stmt.where(column.in_(wanted))
+    if filters.min_quality:
+        stmt = stmt.where(AiPipelineJob.quality >= filters.min_quality)
+    if filters.company and filters.company.strip():
+        stmt = stmt.where(AiPipelineJob.company_key == filters.company.strip())
     if filters.country and filters.country.strip():
         needle = _like_needle(f'"{filters.country.strip()}"')
         stmt = stmt.where(func.lower(cast(AiPipelineJob.countries, String)).like(needle, escape="\\"))
@@ -580,7 +612,7 @@ async def _ingest_url(
         if cleaned is not None:
             cleaned_urls.append(cleaned["url"])
     existing = await _existing_urls(db, cleaned_urls)
-    fresh = prepare_jobs(raw_items, existing, today, default_source=source_name)
+    fresh = [job for job in prepare_jobs(raw_items, existing, today, default_source=source_name) if _feed_job_ok(job, today)]
     if not fresh:
         return 0
     if embeddings_enabled():
@@ -603,6 +635,8 @@ async def _ingest_url(
                         location=job.get("location") or "",
                         countries=job.get("countries") or [],
                         excerpt=job["excerpt"],
+                        description=job["excerpt"],
+                        scope=job.get("scope"),
                         embedding=job.get("embedding"),
                         status=STATUS_NEW,
                     )
@@ -612,6 +646,19 @@ async def _ingest_url(
             continue
     await db.commit()
     return inserted
+
+
+def _feed_job_ok(job: dict, today: date) -> bool:
+    """Same gate as the source registry: fresh, and a remote role open to US candidates."""
+    from app.pipeline.us_eligibility import classify  # local import: that module imports this file
+
+    if (today - job["posted_at"]).days > settings.pipeline_max_age_days or job["expires_at"] < today:
+        return False
+    verdict = classify(job.get("location") or "", title=job["title"], description=job.get("excerpt") or "")
+    if verdict.eligible:
+        job["scope"] = verdict.scope
+        job["countries"] = list(verdict.countries) or job.get("countries") or []
+    return verdict.eligible
 
 
 async def ingest_feed(
@@ -627,23 +674,29 @@ async def ingest_feed(
     if url is not None:
         return await _ingest_url(db, url, fetch=fetch, embed=embed, today=today) if url else 0
 
+    # Scheduled and manual runs use the source registry (app.pipeline.ingest); this path is kept for
+    # one-off loads of a custom JSON feed and applies the same freshness and remote-US gate.
     inserted = 0
     if settings.job_feed_url:
         inserted += await _ingest_url(db, settings.job_feed_url, fetch=fetch, embed=embed, today=today)
-    for board in greenhouse_board_names():
-        inserted += await _ingest_url(
-            db,
-            greenhouse_board_url(board),
-            fetch=fetch,
-            embed=embed,
-            today=today,
-            default_source="Greenhouse",
-        )
     if boards:
         from app.pipeline.ingest import ingest_boards  # local import: pipeline modules import this file
 
         inserted += (await ingest_boards(db, today=today, embed=embed)).inserted
     return inserted
+
+
+@dataclass
+class JobListing:
+    rows: list[tuple[AiPipelineJob, float | None, int]]  # job, search score, open jobs at its company
+    total: int
+    companies: int
+
+
+def _order(filters: ListFilters):
+    if filters.sort == "newest":
+        return (AiPipelineJob.posted_at.desc(), AiPipelineJob.id.desc())
+    return (AiPipelineJob.quality.desc().nulls_last(), AiPipelineJob.posted_at.desc(), AiPipelineJob.id.desc())
 
 
 async def list_jobs(
@@ -652,32 +705,127 @@ async def list_jobs(
     *,
     today: date | None = None,
     embed: EmbedFn = embed_texts,
-) -> tuple[list[tuple[AiPipelineJob, float | None]], int]:
+) -> JobListing:
+    """Filtered jobs. With per_company set, each company shows only its best N jobs, so a company with
+    30 openings cannot fill the page; every row still reports how many jobs its company has open."""
     today = today or date.today()
-    filtered = apply_filters(select(AiPipelineJob), filters, today)
-    total = await db.scalar(select(func.count()).select_from(filtered.subquery())) or 0
+    order = _order(filters)
+    ranked = apply_filters(
+        select(
+            AiPipelineJob.id.label("job_id"),
+            func.row_number().over(partition_by=func.coalesce(AiPipelineJob.company_key, AiPipelineJob.company), order_by=order).label("rank_in_company"),
+            func.count().over(partition_by=func.coalesce(AiPipelineJob.company_key, AiPipelineJob.company)).label("company_total"),
+        ),
+        filters,
+        today,
+    ).subquery()
+    stmt = select(AiPipelineJob, ranked.c.company_total).join(ranked, ranked.c.job_id == AiPipelineJob.id)
+    if filters.per_company > 0:
+        stmt = stmt.where(ranked.c.rank_in_company <= filters.per_company)
+    total = await db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
+    filtered = apply_filters(select(AiPipelineJob.company_key), filters, today).subquery()
+    companies = await db.scalar(select(func.count(func.distinct(filtered.c.company_key)))) or 0
     phrase = (filters.q or "").strip()
     offset = (filters.page - 1) * filters.page_size
     if not phrase or not embeddings_enabled():
-        rows = await db.execute(
-            filtered.order_by(AiPipelineJob.posted_at.desc(), AiPipelineJob.id.desc())
-            .offset(offset)
-            .limit(filters.page_size)
-        )
-        return [(job, None) for job in rows.scalars().all()], total
+        rows = (await db.execute(stmt.order_by(*order).offset(offset).limit(filters.page_size))).all()
+        return JobListing([(job, None, count) for job, count in rows], total, companies)
 
-    rows = await db.execute(
-        filtered.order_by(AiPipelineJob.posted_at.desc(), AiPipelineJob.id.desc()).limit(CANDIDATE_CAP)
-    )
-    candidates = rows.scalars().all()
+    candidates = (await db.execute(stmt.order_by(*order).limit(CANDIDATE_CAP))).all()
+    counts = {job.id: count for job, count in candidates}
     vectors = await embed([phrase])
     query_vector = vectors[0] if vectors else None
     if query_vector is None:
         page = candidates[offset : offset + filters.page_size]
-        return [(job, None) for job in page], total
-    ranked = rank_jobs(candidates, phrase, query_vector)
-    page = ranked[offset : offset + filters.page_size]
-    return [(job, score) for score, job in page], total
+        return JobListing([(job, None, count) for job, count in page], total, companies)
+    scored = rank_jobs([job for job, _ in candidates], phrase, query_vector)
+    page = scored[offset : offset + filters.page_size]
+    return JobListing([(job, score, counts[job.id]) for score, job in page], total, companies)
+
+
+@dataclass
+class CompanySummary:
+    key: str
+    name: str
+    jobs: int
+    best_quality: int | None
+    newest: date | None
+    families: dict[str, int]
+    sources: list[str]
+    is_startup: bool
+    startup_reason: str | None
+    team_size: int | None
+    website: str | None
+    competition: str
+
+
+async def list_companies(
+    db: AsyncSession, filters: ListFilters, *, sort: str = "quality", today: date | None = None, name: str | None = None
+) -> tuple[list[CompanySummary], int]:
+    """Jobs matching the filters, grouped by company (one row per company)."""
+    from app.models.ai_pipeline import PipelineCompany
+    from app.pipeline.companies import competition_level
+    from app.pipeline.maintenance import startup_reason
+
+    today = today or date.today()
+    base = apply_filters(select(AiPipelineJob), filters, today)
+    if name and name.strip():
+        base = base.where(func.lower(AiPipelineJob.company).like(_like_needle(name), escape="\\"))
+    matching = base.subquery()
+    jobs_count = func.count().label("jobs")
+    best = func.max(matching.c.quality).label("best")
+    newest = func.max(matching.c.posted_at).label("newest")
+    grouped = select(matching.c.company_key, func.min(matching.c.company).label("name"), jobs_count, best, newest).group_by(
+        matching.c.company_key
+    )
+    total = await db.scalar(select(func.count()).select_from(grouped.subquery())) or 0
+    if sort == "jobs":
+        grouped = grouped.order_by(jobs_count.desc(), best.desc().nulls_last())
+    elif sort == "newest":
+        grouped = grouped.order_by(newest.desc(), best.desc().nulls_last())
+    elif sort == "fewest":
+        grouped = grouped.order_by(jobs_count.asc(), best.desc().nulls_last())
+    else:
+        grouped = grouped.order_by(best.desc().nulls_last(), jobs_count.asc())
+    offset = (filters.page - 1) * filters.page_size
+    rows = (await db.execute(grouped.offset(offset).limit(filters.page_size))).all()
+    keys = [row.company_key for row in rows]
+    families: dict[str, dict[str, int]] = {key: {} for key in keys}
+    sources: dict[str, set[str]] = {key: set() for key in keys}
+    if keys:
+        detail = await db.execute(
+            select(matching.c.company_key, matching.c.role_family, matching.c.source, func.count())
+            .where(matching.c.company_key.in_(keys))
+            .group_by(matching.c.company_key, matching.c.role_family, matching.c.source)
+        )
+        for key, family, source, count in detail.all():
+            name = family or "other"
+            families[key][name] = families[key].get(name, 0) + count
+            sources[key].add(source)
+    # Competition is about all of a company's open roles, not just the filtered ones.
+    open_counts = dict(
+        (await db.execute(
+            select(AiPipelineJob.company_key, func.count())
+            .where(AiPipelineJob.company_key.in_(keys), AiPipelineJob.closed_at.is_(None),
+                   or_(AiPipelineJob.expires_at.is_(None), AiPipelineJob.expires_at >= today))
+            .group_by(AiPipelineJob.company_key)
+        )).all()
+    ) if keys else {}
+    directory = {c.key: c for c in (await db.execute(select(PipelineCompany).where(PipelineCompany.key.in_(keys)))).scalars()} if keys else {}
+    out: list[CompanySummary] = []
+    for row in rows:
+        company = directory.get(row.company_key)
+        reason = startup_reason(company, None)
+        out.append(
+            CompanySummary(
+                key=row.company_key, name=row.name, jobs=row.jobs, best_quality=row.best, newest=row.newest,
+                families=families.get(row.company_key, {}), sources=sorted(sources.get(row.company_key, set())),
+                is_startup=bool(reason), startup_reason=reason, team_size=company.team_size if company else None,
+                website=company.website if company else None,
+                competition=competition_level(open_counts.get(row.company_key, row.jobs)),
+            )
+        )
+    return out, total
 
 
 async def accept_job(db: AsyncSession, job_id: int, user: User) -> AcceptResult:
@@ -716,61 +864,6 @@ async def accept_job(db: AsyncSession, job_id: int, user: User) -> AcceptResult:
     return AcceptResult(job_id=job.id, lead_id=lead.id, created=True)
 
 
-# Longer phrases are listed first so "React Native" is not also counted as React.
-_TECH_RULES: tuple[tuple[str, str], ...] = (
-    ("React Native", r"react[\s.-]?native"),
-    ("Ruby on Rails", r"ruby on rails|\brails\b"),
-    ("Node.js", r"node\.?\s?js|\bnodejs\b"),
-    ("Next.js", r"next\.?\s?js|\bnextjs\b"),
-    ("Machine Learning", r"machine learning|\bml\b"),
-    ("TypeScript", r"typescript"),
-    ("JavaScript", r"javascript"),
-    ("PostgreSQL", r"postgresql|\bpostgres\b"),
-    ("MongoDB", r"mongodb|\bmongo\b"),
-    ("GraphQL", r"graphql"),
-    ("Kubernetes", r"kubernetes|\bk8s\b"),
-    ("Elasticsearch", r"elasticsearch"),
-    ("TensorFlow", r"tensorflow"),
-    ("PyTorch", r"pytorch"),
-    ("Express.js", r"express\.?\s?js|\bexpressjs\b"),
-    ("Spring", r"spring boot|\bspring\b"),
-    ("FastAPI", r"fastapi"),
-    ("C++", r"c\+\+"),
-    ("C#", r"c#"),
-    (".NET", r"\.net\b|\bdotnet\b|\basp\.net\b"),
-    ("Django", r"\bdjango\b"),
-    ("Flask", r"\bflask\b"),
-    ("Laravel", r"\blaravel\b"),
-    ("Kotlin", r"\bkotlin\b"),
-    ("Golang", r"\bgolang\b"),
-    ("Python", r"\bpython\b"),
-    ("Java", r"\bjava\b"),
-    ("Scala", r"\bscala\b"),
-    ("Rust", r"\brust\b"),
-    ("Swift", r"\bswift\b"),
-    ("Ruby", r"\bruby\b"),
-    ("React", r"\breact\b"),
-    ("Angular", r"\bangular\b"),
-    ("Vue.js", r"\bvue(?:\.js)?\b"),
-    ("Android", r"\bandroid\b"),
-    ("iOS", r"\bios\b"),
-    ("Docker", r"\bdocker\b"),
-    ("Kafka", r"\bkafka\b"),
-    ("Redis", r"\bredis\b"),
-    ("MySQL", r"\bmysql\b"),
-    ("Terraform", r"\bterraform\b"),
-    ("Shopify", r"\bshopify\b"),
-    ("Hadoop", r"\bhadoop\b"),
-    ("Spark", r"\bspark\b"),
-    ("Azure", r"\bazure\b"),
-    ("AWS", r"\baws\b|amazon web services"),
-    ("GCP", r"\bgcp\b|google cloud"),
-    ("PHP", r"\bphp\b"),
-    ("SQL", r"\bsql\b"),
-    ("HTML", r"\bhtml\b"),
-    ("CSS", r"\bcss\b"),
-)
-_COMPILED_TECHS = tuple((name, re.compile(pattern, re.IGNORECASE)) for name, pattern in _TECH_RULES)
 _STACKS: dict[str, set[str]] = {
     "mern": {"React", "Node.js", "MongoDB", "Express.js"},
     "mean": {"Angular", "Node.js", "MongoDB", "Express.js"},
@@ -810,47 +903,9 @@ def greenhouse_ref(url: str, company: str, boards: Sequence[str] | None = None) 
     return None
 
 
-def tech_requirements(text: str, limit: int = _TECH_LIMIT) -> list[TechShare]:
-    """Weight each technology by how often the posting names it. Shares sum to 100."""
-    spans: list[tuple[int, int, str]] = []
-    for name, pattern in _COMPILED_TECHS:
-        for match in pattern.finditer(text or ""):
-            spans.append((match.start(), match.end(), name))
-    spans.sort(key=lambda item: (item[0], -(item[1] - item[0])))
-    taken: list[tuple[int, int]] = []
-    counts: dict[str, int] = {}
-    for start, end, name in spans:
-        if any(start < stop and end > begin for begin, stop in taken):
-            continue
-        taken.append((start, end))
-        counts[name] = counts.get(name, 0) + 1
-    return _shares(counts, limit)
-
-
-def _shares(counts: dict[str, int], limit: int) -> list[TechShare]:
-    ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0].lower()))
-    if len(ordered) > limit:
-        shown = ordered[: limit - 1]
-        rest = sum(count for _, count in ordered[limit - 1 :])
-        ordered = shown + [("Other", rest)]
-    total = sum(count for _, count in ordered)
-    if total == 0:
-        return []
-    rows: list[list] = []
-    assigned = 0
-    for name, count in ordered:
-        exact = count / total * 1000
-        base = int(exact)
-        rows.append([name, count, base, exact - base])
-        assigned += base
-    ranked = sorted(range(len(rows)), key=lambda index: (-rows[index][3], rows[index][0].lower()))
-    leftover = 1000 - assigned
-    step = 1 if leftover >= 0 else -1
-    for index in range(abs(leftover)):
-        row = rows[ranked[index % len(rows)]]
-        row[2] = max(0, row[2] + step)
-    rows.sort(key=lambda item: (-item[2], item[0].lower()))
-    return [TechShare(name, count, base / 10) for name, count, base, _ in rows]
+def tech_requirements(text: str, limit: int = _TECH_LIMIT, title: str = "") -> list[TechShare]:
+    """Weighted tech stack of a posting (see app.pipeline.skills). Shares sum to 100."""
+    return analyse_skills(title, text or "", limit)
 
 
 def skills_from_labels(labels: list[str]) -> set[str]:
@@ -868,46 +923,97 @@ def skills_from_labels(labels: list[str]) -> set[str]:
     return found
 
 
+_LEVEL_WEIGHT = {"required": 1.0, "mentioned": 0.7, "preferred": 0.35}
+MIN_MATCH = 15.0
+
+
 def suggest_engineers(
     requirements: list[TechShare],
-    people: Sequence[tuple[int, str, str | None, list[str]]],
+    people: Sequence[tuple],
     limit: int = 8,
 ) -> list[EngineerSuggestion]:
-    """Coverage is the share of the posting's tech weight the engineer already works in."""
-    if not requirements:
+    """Rank engineers by how much of the posting's weighted stack they already work in.
+
+    Each skill weighs its share of the posting times how much it matters (required 1.0, mentioned 0.7,
+    nice-to-have 0.35). An engineer is suggested when they cover at least 15% of that weight or at
+    least one required skill. Ties go to the engineer with fewer active leads.
+    """
+    skills_in_post = [item for item in requirements if item.name != "Other"]
+    if not skills_in_post:
         return []
-    weight = {item.name: item.percent for item in requirements}
-    order = [item.name for item in requirements if item.name != "Other"]
+    weight = {item.name: item.percent * _LEVEL_WEIGHT.get(getattr(item, "level", "mentioned"), 0.7) for item in skills_in_post}
+    total = sum(weight.values()) or 1.0
+    required = [item.name for item in skills_in_post if getattr(item, "level", "") == "required"]
+    order = [item.name for item in skills_in_post]
     suggestions: list[EngineerSuggestion] = []
-    for engineer_id, name, devsinc_id, labels in people:
+    for person in people:
+        engineer_id, name, devsinc_id, labels = person[:4]
+        active = person[4] if len(person) > 4 else 0
         skills = skills_from_labels(labels)
         matched = [tech for tech in order if tech in skills]
         if not matched:
             continue
-        coverage = round(sum(weight[tech] for tech in matched), 1)
-        suggestions.append(EngineerSuggestion(engineer_id, name, devsinc_id, coverage, matched))
-    suggestions.sort(key=lambda item: (-item.match_percent, item.name.lower()))
+        coverage = round(sum(weight[tech] for tech in matched) / total * 100, 1)
+        hit_required = [tech for tech in required if tech in skills]
+        if coverage < MIN_MATCH and not hit_required:
+            continue
+        suggestions.append(
+            EngineerSuggestion(
+                engineer_id, name, devsinc_id, coverage, matched,
+                missing=[tech for tech in required if tech not in skills],
+                matched_required=len(hit_required), required_total=len(required), active_leads=active,
+            )
+        )
+    suggestions.sort(key=lambda item: (-item.match_percent, item.active_leads, item.name.lower()))
     return suggestions[:limit]
 
 
-async def posting_text(job: AiPipelineJob, fetch: FetchFn = fetch_feed) -> str:
-    """Use the stored description. Greenhouse list rows only keep a location, so load the posting."""
-    excerpt = job.excerpt or ""
+_LEVER_REF = re.compile(r"jobs\.lever\.co/([^/?#]+)/([0-9a-f-]{36})", re.IGNORECASE)
+
+
+def _source_detail_url(job: AiPipelineJob) -> str | None:
     ref = greenhouse_ref(job.url, job.company)
-    if ref and len(excerpt) < _SHORT_POSTING:
+    if ref:
         board, job_id = ref
-        url = f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{job_id}"
+        return f"https://boards-api.greenhouse.io/v1/boards/{board}/jobs/{job_id}"
+    lever = _LEVER_REF.search(job.url or "")
+    if lever:
+        return f"https://api.lever.co/v0/postings/{lever.group(1)}/{lever.group(2)}"
+    return None
+
+
+def _detail_body(payload: dict) -> str:
+    from app.pipeline.tech import html_to_text  # local import: that module imports this file
+
+    if payload.get("content"):
+        return html_to_text(payload.get("content"))
+    parts = [str(payload.get("descriptionPlain") or "")]
+    for block in payload.get("lists") or []:
+        if isinstance(block, dict):
+            parts.append(f"{block.get('text') or ''}:\n{html_to_text(block.get('content'))}")
+    parts.append(str(payload.get("additionalPlain") or ""))
+    return "\n".join(part for part in parts if part.strip())
+
+
+async def posting_text(job: AiPipelineJob, fetch: FetchFn = fetch_feed) -> str:
+    """The full posting body. Rows stored before descriptions were kept load it once from the source."""
+    stored = job.description or ""
+    if len(stored) >= _SHORT_POSTING:
+        return stored
+    url = _source_detail_url(job)
+    if url:
         try:
             payload = json.loads(await fetch(url, timeout=15) if fetch is fetch_feed else await fetch(url))
-            content = _plain(html.unescape(str(payload.get("content") or "")))
-            if content:
-                return f"{job.title}\n{content}"
+            body = _detail_body(payload if isinstance(payload, dict) else {})
+            if body.strip():
+                job.description = body[:20000]
+                return job.description
         except (httpx.HTTPError, ValueError, OSError, TypeError, KeyError) as exc:
             logger.warning("AI pipeline job text skipped (%s): %s", url, exc)
-    return f"{job.title}\n{excerpt}"
+    return stored or job.excerpt or ""
 
 
-async def _engineer_rows(db: AsyncSession) -> list[tuple[int, str, str | None, list[str]]]:
+async def _engineer_rows(db: AsyncSession) -> list[tuple]:
     users = (
         await db.execute(select(User).where(User.role == UserRole.ENGINEER, User.is_active.is_(True)))
     ).scalars().all()
@@ -936,11 +1042,24 @@ async def _engineer_rows(db: AsyncSession) -> list[tuple[int, str, str | None, l
     for engineer_id, focus in targets.all():
         if engineer_id in labels and focus:
             labels[engineer_id].append(focus)
-    return [(user.id, user.full_name, user.devsinc_id, labels[user.id]) for user in users]
+    active: dict[int, int] = {user.id: 0 for user in users}
+    open_leads = await db.execute(
+        select(Lead.assigned_engineer_id, func.count())
+        .where(Lead.assigned_engineer_id.in_(ids), Lead.phase != "Closed")
+        .group_by(Lead.assigned_engineer_id)
+    )
+    for engineer_id, count in open_leads.all():
+        active[engineer_id] = count
+    return [(user.id, user.full_name, user.devsinc_id, labels[user.id], active[user.id]) for user in users]
 
 
 async def job_match(db: AsyncSession, job: AiPipelineJob, fetch: FetchFn = fetch_feed) -> JobMatch:
-    requirements = tech_requirements(await posting_text(job, fetch))
+    before = job.description
+    requirements = tech_requirements(await posting_text(job, fetch), title=job.title or "")
+    if job.description != before:
+        # Keep the loaded posting and its stack, so the list and filters match the detail page.
+        job.technologies = [item.name for item in requirements if item.name != "Other"]
+        await db.commit()
     engineers = suggest_engineers(requirements, await _engineer_rows(db))
     return JobMatch(job=job, tech_stack=requirements, suggested_engineers=engineers)
 
