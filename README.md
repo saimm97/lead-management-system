@@ -51,7 +51,18 @@ Four user roles reach one Next.js app, which calls the FastAPI backend. Celery w
 
 ![AI pipeline](docs/diagrams/07-ai-pipeline.png)
 
-Besides the feed URL, the pipeline reads company boards on Greenhouse, Lever and Ashby. It keeps technical, remote, US-eligible jobs from the last 60 days, and closes a job after two complete fetches that no longer list it. Seed the board list once on a machine with internet access:
+**How the pipeline works (v2)**
+
+- **Sources.** Every hour Celery runs one pass over all active job sources. There are two kinds:
+  - *Company boards* on public ATS APIs: Greenhouse, Lever, Ashby, Workable and Recruitee. About 40 remote-friendly employers are built in, and more can be added from the **Job sources** panel on the AI Pipeline page.
+  - *Remote-job aggregators* with open APIs or RSS feeds: RemoteOK, Himalayas, Jobicy, We Work Remotely and Remotive. All are public and keyless.
+- **Gate.** A job is stored only if it is a software engineering role, has a real publication date within `PIPELINE_MAX_AGE_DAYS` (30 by default), and is remote and open to US candidates. US-only, US + Canada, worldwide, and European postings that name the US all pass. On-site, hybrid, Canada-only, LATAM, APAC, EU-only and unrecognised locations are rejected. Each run's stats list the rejection reasons.
+- **Freshness.** Company boards list every open job, so a job that leaves its board is closed after two missed reads. Aggregator links are re-opened daily, and 404s, redirects to listing pages and "no longer available" pages are closed. Jobicy and Himalayas block bots, so their published expiry dates are used instead. Every run also re-checks open jobs against the current rules and age cap.
+- **Duplicates.** The same job (same company and title) found on several sources is stored once. Company boards are read first, so the employer's own link wins.
+- **Tech stack.** The full description is stored. Skill shares are weighted by section: the title and requirements count most, responsibilities next, and nice-to-haves least. About-us and benefits text is ignored. Each skill is labelled Required, Mentioned or Nice to have, and the percentages add up to 100.
+- **Politeness.** Each source has a minimum fetch interval (45 to 60 minutes, or 6 hours for Remotive). A manual refresh may re-read a board after 15 minutes.
+
+Optionally, to discover boards for the companies in your leads, run this once on a machine with internet access:
 
 ```bash
 cd backend && python -m app.pipeline.probe
