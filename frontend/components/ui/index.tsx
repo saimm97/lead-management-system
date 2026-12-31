@@ -73,19 +73,21 @@ export function Button({
   );
 }
 
-const fieldClass =
-  "w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 shadow-sm placeholder:text-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:bg-slate-50 disabled:text-slate-500";
+const fieldBase =
+  "w-full rounded-lg border border-slate-300 bg-white px-3 text-sm text-slate-900 shadow-sm transition placeholder:text-slate-400 hover:border-slate-400 focus:border-brand-500 focus:outline-none focus:ring-2 focus:ring-brand-500/20 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500";
+// Inputs, selects and select-like buttons share one height so filter rows line up.
+const fieldClass = `${fieldBase} h-10`;
 
 export function Input({ className, ...props }: React.InputHTMLAttributes<HTMLInputElement>) {
   return <input className={cn(fieldClass, className)} {...props} />;
 }
 
 export function Select({ className, ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select className={cn(fieldClass, className)} {...props} />;
+  return <select className={cn(fieldClass, "select-field", className)} {...props} />;
 }
 
 export function Textarea({ className, ...props }: React.TextareaHTMLAttributes<HTMLTextAreaElement>) {
-  return <textarea className={cn(fieldClass, "resize-y", className)} rows={4} {...props} />;
+  return <textarea className={cn(fieldBase, "resize-y py-2.5", className)} rows={4} {...props} />;
 }
 
 export function Label({ children, className, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) {
@@ -98,7 +100,7 @@ export function Label({ children, className, ...props }: React.LabelHTMLAttribut
 
 export function FormField({ label, children, className }: { label: string; children: ReactNode; className?: string }) {
   return (
-    <div className={cn("space-y-1.5", className)}>
+    <div className={cn("min-w-0", className)}>
       <Label>{label}</Label>
       {children}
     </div>

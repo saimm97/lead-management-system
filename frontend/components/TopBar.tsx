@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Bell, Search } from "lucide-react";
 import { cn } from "./ui";
+import { ThemeToggle } from "./ThemeToggle";
 import { User } from "@/lib/types";
 
 const teamSubNav = [
@@ -50,10 +51,11 @@ export function TopBar({ user }: { user: User }) {
           </div>
         )}
       </div>
-      <div className="flex items-center gap-4 md:ml-auto">
+      <div className="flex items-center gap-2 md:ml-auto sm:gap-3">
+        <ThemeToggle />
         <button className="relative rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-700">
           <Bell className="h-5 w-5" />
-          <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-white" />
+          <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-white dark:ring-slate-900" />
         </button>
         <div className="hidden text-right sm:block">
           <p className="text-sm font-medium text-slate-900">{user.full_name}</p>

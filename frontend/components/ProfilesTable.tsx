@@ -83,6 +83,7 @@ export function ProfilesTable({
   return (
     <SortableTable
       storageKey="profiles"
+      rowHref={(p) => `/profiles/${p.id}`}
       columns={columns}
       data={profiles}
       emptyMessage="No profiles match your filters."

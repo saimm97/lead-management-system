@@ -5,6 +5,8 @@ import { ArrowDown, ArrowUp, ArrowUpDown, GripVertical, RotateCcw } from "lucide
 import { DataTable, Button, cn } from "./ui";
 import { TableColumn, useTableView } from "@/hooks/useTableView";
 import { SortDirection } from "@/lib/tableUtils";
+import { useRouter } from "next/navigation";
+import { rowLinkProps } from "@/lib/rowLink";
 
 export function SortableTable<T extends { id: number }>({
   storageKey,
@@ -21,6 +23,7 @@ export function SortableTable<T extends { id: number }>({
   sort: controlledSort,
   onSortChange,
   defaultSort,
+  rowHref,
 }: {
   storageKey: string;
   columns: TableColumn<T>[];
@@ -36,7 +39,10 @@ export function SortableTable<T extends { id: number }>({
   sort?: { columnId: string; direction: SortDirection };
   onSortChange?: (columnId: string, direction: SortDirection) => void;
   defaultSort?: { columnId: string; direction: SortDirection };
+  /** When set, clicking anywhere on a row opens this page (buttons and links in the row still work). */
+  rowHref?: (row: T) => string | undefined;
 }) {
+  const router = useRouter();
   const { orderedColumns, sort: localSort, setSort, moveColumn, resetColumns, sortData, ready } = useTableView(
     storageKey,
     columns,
@@ -94,7 +100,7 @@ export function SortableTable<T extends { id: number }>({
           <select
             value={`${sort.columnId}:${sort.direction}`}
             onChange={(e) => handleSortSelect(e.target.value)}
-            className="cursor-pointer border-0 bg-transparent py-0.5 pl-0 pr-6 text-xs font-medium text-slate-600 focus:outline-none focus:ring-0"
+            className="select-field border-0 bg-transparent py-0.5 pl-0 text-xs font-medium text-slate-600 focus:outline-none focus:ring-0"
           >
             {sortableColumns.flatMap((col) => [
               <option key={`${col.id}-asc`} value={`${col.id}:asc`}>{col.label} ↑</option>,
@@ -105,7 +111,7 @@ export function SortableTable<T extends { id: number }>({
         <Button variant="ghost" size="sm" onClick={resetColumns} className="h-7 px-2 text-xs text-slate-400 hover:text-slate-600" title="Reset column order & sort">
           <RotateCcw className="h-3.5 w-3.5" /> Reset
         </Button>
-        <span className="ml-auto hidden items-center text-xs text-slate-300 sm:inline-flex">Drag headers to reorder</span>
+        <span className="ml-auto hidden items-center text-xs text-slate-400 sm:inline-flex">{rowHref ? "Click a row to open it · drag headers to reorder" : "Drag headers to reorder"}</span>
       </div>
 
       <DataTable>
@@ -156,8 +162,10 @@ export function SortableTable<T extends { id: number }>({
           </tr>
         </thead>
         <tbody>
-          {displayData.map((row) => (
-            <tr key={row.id} className={rowClassName?.(row)}>
+          {displayData.map((row) => {
+            const link = rowLinkProps(rowHref?.(row), router);
+            return (
+            <tr key={row.id} {...link} className={cn(link.className, rowClassName?.(row))}>
               {selectable && (
                 <td>
                   <input
@@ -174,7 +182,8 @@ export function SortableTable<T extends { id: number }>({
                 </td>
               ))}
             </tr>
-          ))}
+            );
+          })}
         </tbody>
       </DataTable>
     </div>

@@ -102,6 +102,7 @@ export function LeadsTable({
   return (
     <SortableTable
       storageKey="leads"
+      rowHref={(l) => `/leads/${l.id}`}
       columns={columns}
       data={leads}
       emptyMessage="No leads found. Adjust filters or create a new lead."
