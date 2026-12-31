@@ -19,7 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.models.ai_pipeline import PipelineBoard
-from app.pipeline.sources import ADAPTERS
+from app.pipeline.sources import ADAPTERS, ATS_KIND, SOURCES
 from app.pipeline.sources.base import BoardNotFound
 
 _SUFFIX = re.compile(r"\b(inc|llc|ltd|limited|corp|corporation|co|company|gmbh|plc|technologies|technology|group|holdings)\b\.?", re.I)
@@ -43,7 +43,7 @@ def slug_candidates(company: str) -> list[str]:
 
 async def probe_company(company: str, adapters: dict | None = None) -> list[tuple[str, str]]:
     """Return (ats, slug) pairs that answered with a valid board."""
-    adapters = adapters or ADAPTERS
+    adapters = adapters or {key: fn for key, fn in ADAPTERS.items() if SOURCES[key].kind == ATS_KIND}
     found: list[tuple[str, str]] = []
     for ats, adapter in adapters.items():
         for slug in slug_candidates(company):
